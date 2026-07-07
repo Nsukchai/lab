@@ -71,35 +71,112 @@ document.addEventListener('DOMContentLoaded', () => {
   let activeReviewSpecimenId = null;
   let resampleParentId = null;
 
-  // Theme Toggle Logic
-  const themeToggleBtn = document.getElementById('theme-toggle-btn');
-  const themeSunIcon = document.getElementById('theme-sun-icon');
-  const themeMoonIcon = document.getElementById('theme-moon-icon');
-
-  const updateThemeUI = (theme) => {
-    if (theme === 'light') {
-      document.body.classList.add('light-theme');
-      themeSunIcon.style.display = 'none';
-      themeMoonIcon.style.display = 'block';
-      themeToggleBtn.style.backgroundColor = 'rgba(0,0,0,0.05)';
-      themeToggleBtn.style.color = '#000';
-    } else {
-      document.body.classList.remove('light-theme');
-      themeSunIcon.style.display = 'block';
-      themeMoonIcon.style.display = 'none';
-      themeToggleBtn.style.backgroundColor = 'rgba(255,255,255,0.05)';
-      themeToggleBtn.style.color = 'var(--text-secondary)';
-    }
+  // Escape user-supplied text before injecting into innerHTML to prevent stored XSS.
+  const escapeHtml = (val) => {
+    if (val === null || val === undefined) return '';
+    return String(val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   };
 
-  let activeTheme = localStorage.getItem('lab_workflow_theme') || 'dark';
-  updateThemeUI(activeTheme);
+  // ---- Draggable segmented toggles (theme + simulation), ported pattern ----
+  // Keep every [data-drag-control] handle aligned with its active button
+  const syncSegHandles = () => {
+    document.querySelectorAll('[data-drag-control]').forEach(seg => {
+      const buttons = seg.querySelectorAll('.seg-btn');
+      if (buttons.length !== 2) return;
+      const activeIndex = buttons[0].classList.contains('active') ? 0 : 1;
+      const handleWidth = seg.offsetWidth / 2 - 3;
+      seg.style.setProperty('--handle-offset', (activeIndex * handleWidth) + 'px');
+    });
+  };
 
-  themeToggleBtn.addEventListener('click', () => {
-    activeTheme = activeTheme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('lab_workflow_theme', activeTheme);
-    updateThemeUI(activeTheme);
+  const initSegDrag = () => {
+    document.querySelectorAll('[data-drag-control]').forEach(seg => {
+      const buttons = seg.querySelectorAll('.seg-btn');
+      if (buttons.length !== 2) return;
+      let handleWidth = seg.offsetWidth / 2 - 3;
+      let isDragging = false;
+      let currentOffset = 0;
+
+      const onMove = (e) => {
+        if (!isDragging) return;
+        e.preventDefault();
+        const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+        if (clientX === undefined) return;
+        const rect = seg.getBoundingClientRect();
+        const rawOffset = (clientX - rect.left) - handleWidth / 2;
+        if (rawOffset < 0) currentOffset = rawOffset * 0.35;
+        else if (rawOffset > handleWidth) currentOffset = handleWidth + (rawOffset - handleWidth) * 0.35;
+        else currentOffset = rawOffset;
+        const centerOffset = rawOffset - handleWidth / 2;
+        const dragPercent = Math.min(Math.abs(centerOffset) / (handleWidth / 2), 1);
+        seg.style.setProperty('--handle-origin', centerOffset >= 0 ? 'left center' : 'right center');
+        seg.style.setProperty('--handle-scale-x', 1 + dragPercent * 0.22);
+        seg.style.setProperty('--handle-offset', currentOffset + 'px');
+      };
+
+      const onEnd = () => {
+        if (!isDragging) return;
+        isDragging = false;
+        seg.classList.remove('dragging');
+        seg.style.setProperty('--handle-scale-x', '1');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('touchmove', onMove);
+        document.removeEventListener('mouseup', onEnd);
+        document.removeEventListener('touchend', onEnd);
+        const targetIndex = currentOffset > handleWidth / 2 ? 1 : 0;
+        const activeIndex = buttons[0].classList.contains('active') ? 0 : 1;
+        if (targetIndex !== activeIndex) buttons[targetIndex].click();
+        else seg.style.setProperty('--handle-offset', (activeIndex * handleWidth) + 'px');
+      };
+
+      const onStart = (e) => {
+        e.preventDefault();
+        isDragging = true;
+        handleWidth = seg.offsetWidth / 2 - 3;
+        seg.classList.add('dragging');
+        const rect = seg.getBoundingClientRect();
+        const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+        currentOffset = Math.max(0, Math.min(handleWidth, (clientX - rect.left) - handleWidth / 2));
+        seg.style.setProperty('--handle-offset', currentOffset + 'px');
+        document.addEventListener('mousemove', onMove, { passive: false });
+        document.addEventListener('touchmove', onMove, { passive: false });
+        document.addEventListener('mouseup', onEnd);
+        document.addEventListener('touchend', onEnd);
+      };
+
+      seg.addEventListener('mousedown', onStart);
+      seg.addEventListener('touchstart', onStart, { passive: false });
+    });
+
+    syncSegHandles();
+    setTimeout(() => {
+      document.querySelectorAll('[data-drag-control]').forEach(seg => seg.classList.add('seg-ready'));
+    }, 50);
+    window.addEventListener('resize', syncSegHandles);
+  };
+
+  // Theme selection (Light / Dark)
+  const applyTheme = (theme) => {
+    const t = theme === 'light' ? 'light' : 'dark';
+    document.body.classList.toggle('light-theme', t === 'light');
+    localStorage.setItem('lab_workflow_theme', t);
+    document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.themeChoice === t);
+    });
+    syncSegHandles();
+  };
+
+  document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.themeChoice));
   });
+
+  applyTheme(localStorage.getItem('lab_workflow_theme') || 'dark');
+  initSegDrag();
 
   // Role Selector Logic
   const roleSelect = document.getElementById('role-select');
@@ -159,13 +236,13 @@ document.addEventListener('DOMContentLoaded', () => {
   // Helper mapping values for sidebar header update
   const VIEW_META = {
     dashboard: {
-      title: 'Dashboard Overview',
-      subtitle: 'Real-time surveillance & specimen workflow orchestration',
+      title: 'Dashboard',
+      subtitle: '',
       role: 'Central Coordinator'
     },
     search: {
-      title: 'Laboratory Registry',
-      subtitle: 'Complete searchable record of historical and current lab specimens',
+      title: 'Database',
+      subtitle: '',
       role: 'Records Registrar'
     },
     intake: {
@@ -243,6 +320,9 @@ document.addEventListener('DOMContentLoaded', () => {
       
       viewTitle.textContent = 'Access Restricted';
       viewSubtitle.textContent = 'Credentials verification failed for this laboratory station';
+      viewSubtitle.style.display = 'block';
+      const exportBtnDenied = document.getElementById('export-open-btn');
+      if (exportBtnDenied) exportBtnDenied.style.display = 'none';
       return;
     }
 
@@ -270,8 +350,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (meta) {
       viewTitle.textContent = meta.title;
       viewSubtitle.textContent = meta.subtitle;
+      viewSubtitle.style.display = meta.subtitle ? 'block' : 'none';
       roleDisplay.textContent = roleSelect.options[roleSelect.selectedIndex].text;
     }
+
+    // Export button is only relevant on the Database view
+    const exportOpenBtn = document.getElementById('export-open-btn');
+    if (exportOpenBtn) exportOpenBtn.style.display = (targetView === 'search') ? 'inline-flex' : 'none';
 
     // Refresh targeted view data
     refreshViewData(targetView);
@@ -379,18 +464,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // RENDER: DASHBOARD VIEW
   const renderDashboard = () => {
-    const specimens = window.db.getSpecimens();
+    // Status Board shows only specimens actively In Progress
+    const inProgress = window.db.getSpecimens().filter(s => s.status === 'Processing');
     workflowBoard.innerHTML = '';
 
-    if (specimens.length === 0) {
+    if (inProgress.length === 0) {
       workflowBoard.innerHTML = `
         <div style="text-align: center; padding: 40px; color: var(--text-muted);">
-          No specimens logged in database. Select "Specimen Intake" to add records.
+          No specimens in progress.
         </div>`;
       return;
     }
 
-    specimens.forEach(specimen => {
+    inProgress.forEach(specimen => {
       const row = document.createElement('div');
       row.className = 'specimen-workflow-row';
 
@@ -491,8 +577,8 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="workflow-sample-info">
           <div class="workflow-sample-icon">${specimen.id.split('-').pop()}</div>
           <div class="workflow-patient">
-            <h4>${specimen.patient.lastName}, ${specimen.patient.firstName}</h4>
-            <p>ID: ${specimen.id} | Coll: ${specimen.specimen.dateCollected} @ ${specimen.specimen.timeCollected}</p>
+            <h4>${escapeHtml(specimen.patient.lastName)}, ${escapeHtml(specimen.patient.firstName)}</h4>
+            <p>ID: ${specimen.id} | Coll: ${escapeHtml(specimen.specimen.dateCollected)} @ ${escapeHtml(specimen.specimen.timeCollected)}</p>
             ${specimen.resampleOf ? `<div style="font-size:0.7rem; color:var(--accent-cyan); font-weight:600; margin-top:2px;">🔄 Re-sample of ${specimen.resampleOf}</div>` : ''}
             ${specimen.resampledAs ? `<div style="font-size:0.7rem; color:var(--status-completed); font-weight:600; margin-top:2px;">🔄 Re-sampled: ${specimen.resampledAs}</div>` : ''}
           </div>
@@ -506,9 +592,6 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
       workflowBoard.appendChild(row);
     });
-
-    // Render SVG visual charts dynamically
-    renderCharts();
   };
 
   // RENDER: DATABASE REGISTRY SEARCH VIEW
@@ -556,14 +639,14 @@ document.addEventListener('DOMContentLoaded', () => {
       tr.innerHTML = `
         <td style="font-weight: 700; color: var(--accent-cyan);">${s.id}</td>
         <td>
-          <div style="font-weight: 600;">${s.patient.lastName}, ${s.patient.firstName}</div>
-          <div style="font-size: 0.75rem; color: var(--text-secondary);">DOB: ${s.patient.dob}</div>
-          ${s.resampleOf ? `<div style="font-size:0.7rem; color:var(--accent-cyan); font-weight:600; margin-top:2px;">🔄 Re-sample of ${s.resampleOf}</div>` : ''}
-          ${s.resampledAs ? `<div style="font-size:0.7rem; color:var(--status-completed); font-weight:600; margin-top:2px;">🔄 Re-sampled: ${s.resampledAs}</div>` : ''}
+          <div style="font-weight: 600;">${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</div>
+          <div style="font-size: 0.75rem; color: var(--text-secondary);">DOB: ${escapeHtml(s.patient.dob)}</div>
+          ${s.resampleOf ? `<div style="font-size:0.7rem; color:var(--accent-cyan); font-weight:600; margin-top:2px;">🔄 Re-sample of ${escapeHtml(s.resampleOf)}</div>` : ''}
+          ${s.resampledAs ? `<div style="font-size:0.7rem; color:var(--status-completed); font-weight:600; margin-top:2px;">🔄 Re-sampled: ${escapeHtml(s.resampledAs)}</div>` : ''}
         </td>
         <td>
-          <div>${s.specimen.type} (${s.specimen.source})</div>
-          <div style="font-size: 0.75rem; color: var(--text-secondary);">Temp: ${s.specimen.temperature}°C | Expiry: ${s.specimen.tubeExpiration}</div>
+          <div>${escapeHtml(s.specimen.type)} (${escapeHtml(s.specimen.source)})</div>
+          <div style="font-size: 0.75rem; color: var(--text-secondary);">Temp: ${escapeHtml(s.specimen.temperature)}°C | Expiry: ${escapeHtml(s.specimen.tubeExpiration)}</div>
         </td>
         <td>
           <div class="queue-card-tests">${testChips}</div>
@@ -742,7 +825,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="queue-card-id">${s.id}</span>
           <span class="queue-card-time">Recd: ${s.specimen.dateReceived.split(' ')[0]}</span>
         </div>
-        <div class="queue-card-name">${s.patient.lastName}, ${s.patient.firstName}</div>
+        <div class="queue-card-name">${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</div>
         <div class="queue-card-tests">${testChips}</div>
       `;
 
@@ -774,20 +857,42 @@ document.addEventListener('DOMContentLoaded', () => {
     // Filter which virology tests are requested
     const vTests = s.tests.filter(t => ['influenza', 'resp_panel', 'norovirus', 'arbovirus', 'dengue', 'orthopox', 'mers_cov', 'other'].includes(t));
     
+    const VIROLOGY_OPTIONS = [
+      'Negative - Target sequence not detected',
+      'Positive - DNA/RNA detected',
+      'Equivocal - Inconclusive, recommend retesting'
+    ];
+
     let testFieldsHTML = '';
     vTests.forEach(testKey => {
+      // Prefill any result already saved for this test so re-opening the desk
+      // doesn't hide prior work (and doesn't silently overwrite it on resubmit).
+      const existing = s.virologyResults[testKey];
+      const existingValue = existing ? existing.value : '';
+      const matchedOption = VIROLOGY_OPTIONS.find(o => existingValue.startsWith(o)) || '';
+      let noteText = '';
+      if (matchedOption) {
+        const rest = existingValue.slice(matchedOption.length).trim();
+        const m = rest.match(/^\(Notes:\s*(.*)\)$/);
+        noteText = m ? m[1] : rest.replace(/^\((.*)\)$/, '$1');
+      } else if (existingValue) {
+        noteText = existingValue; // legacy/unstructured result — keep it visible
+      }
+
+      const optionsHTML = VIROLOGY_OPTIONS.map(o =>
+        `<option value="${escapeHtml(o)}"${o === matchedOption ? ' selected' : ''}>${escapeHtml(o)}</option>`
+      ).join('');
+
       testFieldsHTML += `
         <div class="form-group">
-          <label style="font-weight:600;">${TEST_NAMES[testKey]} Analysis Result</label>
-          <select class="form-control virology-test-input" data-test="${testKey}" required>
+          <label style="font-weight:600;">${escapeHtml(TEST_NAMES[testKey] || testKey)} Analysis Result</label>
+          <select class="form-control virology-test-input" data-test="${escapeHtml(testKey)}" required>
             <option value="">-- Choose Analysis Result --</option>
-            <option value="Negative - Target sequence not detected">Negative - Target sequence not detected</option>
-            <option value="Positive - DNA/RNA detected">Positive - DNA/RNA detected</option>
-            <option value="Equivocal - Inconclusive, recommend retesting">Equivocal - Inconclusive, recommend retesting</option>
+            ${optionsHTML}
           </select>
         </div>
         <div class="form-group" style="margin-top: -10px; margin-bottom: 25px;">
-          <input type="text" class="form-control virology-note-input" data-test="${testKey}" placeholder="Technician supplementary notes (e.g. Ct values, amplification logs)..." style="font-size: 0.8rem; padding: 8px 12px;">
+          <input type="text" class="form-control virology-note-input" data-test="${escapeHtml(testKey)}" value="${escapeHtml(noteText)}" placeholder="Technician supplementary notes (e.g. Ct values, amplification logs)..." style="font-size: 0.8rem; padding: 8px 12px;">
         </div>
       `;
     });
@@ -807,19 +912,19 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="detail-info-block">
         <div class="info-item">
           <label>Patient Name</label>
-          <p>${s.patient.lastName}, ${s.patient.firstName}</p>
+          <p>${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</p>
         </div>
         <div class="info-item">
           <label>Gender / DOB</label>
-          <p>${s.patient.gender} | ${s.patient.dob}</p>
+          <p>${escapeHtml(s.patient.gender)} | ${escapeHtml(s.patient.dob)}</p>
         </div>
         <div class="info-item">
           <label>Specimen Details</label>
-          <p>${s.specimen.type} (${s.specimen.source})</p>
+          <p>${escapeHtml(s.specimen.type)} (${escapeHtml(s.specimen.source)})</p>
         </div>
         <div class="info-item">
           <label>Temp / Tube Exp</label>
-          <p>${s.specimen.temperature}°C | Exp: ${s.specimen.tubeExpiration}</p>
+          <p>${escapeHtml(s.specimen.temperature)}°C | Exp: ${escapeHtml(s.specimen.tubeExpiration)}</p>
         </div>
       </div>
 
@@ -915,7 +1020,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="queue-card-id">${s.id}</span>
           <span class="queue-card-time">Recd: ${s.specimen.dateReceived.split(' ')[0]}</span>
         </div>
-        <div class="queue-card-name">${s.patient.lastName}, ${s.patient.firstName}</div>
+        <div class="queue-card-name">${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</div>
         <div class="queue-card-tests">${testChips}</div>
       `;
 
@@ -945,20 +1050,41 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const iTests = s.tests.filter(t => ['hep_b', 'hep_b_imm', 'hep_c', 'rubella', 'mumps'].includes(t));
     
+    const IMMUNOLOGY_OPTIONS = [
+      'Non-reactive (Negative)',
+      'Reactive (Positive)',
+      'Equivocal'
+    ];
+
     let testFieldsHTML = '';
     iTests.forEach(testKey => {
+      // Prefill any result already saved for this test so re-opening the desk
+      // doesn't hide prior work (and doesn't silently overwrite it on resubmit).
+      const existing = s.immunologyResults[testKey];
+      const existingValue = existing ? existing.value : '';
+      const matchedOption = IMMUNOLOGY_OPTIONS.find(o => existingValue.startsWith(o)) || '';
+      let noteText = '';
+      if (matchedOption) {
+        const rest = existingValue.slice(matchedOption.length).trim();
+        noteText = rest.replace(/^\((.*)\)$/, '$1');
+      } else if (existingValue) {
+        noteText = existingValue; // legacy/unstructured result — keep it visible
+      }
+
+      const optionsHTML = IMMUNOLOGY_OPTIONS.map(o =>
+        `<option value="${escapeHtml(o)}"${o === matchedOption ? ' selected' : ''}>${escapeHtml(o)}</option>`
+      ).join('');
+
       testFieldsHTML += `
         <div class="form-group">
-          <label style="font-weight:600;">${TEST_NAMES[testKey]} Analysis Result</label>
-          <select class="form-control immunology-test-input" data-test="${testKey}" required>
+          <label style="font-weight:600;">${escapeHtml(TEST_NAMES[testKey] || testKey)} Analysis Result</label>
+          <select class="form-control immunology-test-input" data-test="${escapeHtml(testKey)}" required>
             <option value="">-- Choose Analysis Result --</option>
-            <option value="Non-reactive (Negative)">Non-reactive (Negative)</option>
-            <option value="Reactive (Positive)">Reactive (Positive)</option>
-            <option value="Equivocal">Equivocal</option>
+            ${optionsHTML}
           </select>
         </div>
         <div class="form-group" style="margin-top: -10px; margin-bottom: 25px;">
-          <input type="text" class="form-control immunology-note-input" data-test="${testKey}" placeholder="Titer value / supplementary quantitative notes (e.g. 1.25 IU/mL)..." style="font-size: 0.8rem; padding: 8px 12px;">
+          <input type="text" class="form-control immunology-note-input" data-test="${escapeHtml(testKey)}" value="${escapeHtml(noteText)}" placeholder="Titer value / supplementary quantitative notes (e.g. 1.25 IU/mL)..." style="font-size: 0.8rem; padding: 8px 12px;">
         </div>
       `;
     });
@@ -978,19 +1104,19 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="detail-info-block">
         <div class="info-item">
           <label>Patient Name</label>
-          <p>${s.patient.lastName}, ${s.patient.firstName}</p>
+          <p>${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</p>
         </div>
         <div class="info-item">
           <label>Gender / DOB</label>
-          <p>${s.patient.gender} | ${s.patient.dob}</p>
+          <p>${escapeHtml(s.patient.gender)} | ${escapeHtml(s.patient.dob)}</p>
         </div>
         <div class="info-item">
           <label>Specimen Details</label>
-          <p>${s.specimen.type} (${s.specimen.source})</p>
+          <p>${escapeHtml(s.specimen.type)} (${escapeHtml(s.specimen.source)})</p>
         </div>
         <div class="info-item">
           <label>Temp / Tube Exp</label>
-          <p>${s.specimen.temperature}°C | Exp: ${s.specimen.tubeExpiration}</p>
+          <p>${escapeHtml(s.specimen.temperature)}°C | Exp: ${escapeHtml(s.specimen.tubeExpiration)}</p>
         </div>
       </div>
 
@@ -1086,7 +1212,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="queue-card-id" style="color: ${s.status === 'Finalized' ? 'var(--status-completed)' : 'var(--status-pending)'}">${s.id}</span>
           <span class="status-badge ${s.status === 'Finalized' ? 'finalized' : 'in_review'}" style="padding: 2px 6px; font-size: 0.65rem;">${s.status}</span>
         </div>
-        <div class="queue-card-name">${s.patient.lastName}, ${s.patient.firstName}</div>
+        <div class="queue-card-name">${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</div>
         <div style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;">Tests: ${s.tests.length} panels</div>
       `;
 
@@ -1122,10 +1248,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = s.virologyResults[testKey];
       tableRowsHTML += `
         <tr>
-          <td><strong style="color: #0f172a;">Virology: ${TEST_NAMES[testKey] || testKey}</strong></td>
-          <td style="font-weight: 600; color: ${res.value.includes('Positive') ? '#ef4444' : '#1e293b'};">${res.value}</td>
-          <td style="font-size: 0.75rem; color: #64748b;">${res.technician}</td>
-          <td style="font-size: 0.75rem; color: #64748b;">${res.date}</td>
+          <td><strong style="color: #0f172a;">Virology: ${escapeHtml(TEST_NAMES[testKey] || testKey)}</strong></td>
+          <td style="font-weight: 600; color: ${res.value.includes('Positive') ? '#ef4444' : '#1e293b'};">${escapeHtml(res.value)}</td>
+          <td style="font-size: 0.75rem; color: #64748b;">${escapeHtml(res.technician)}</td>
+          <td style="font-size: 0.75rem; color: #64748b;">${escapeHtml(res.date)}</td>
         </tr>
       `;
     });
@@ -1135,10 +1261,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = s.immunologyResults[testKey];
       tableRowsHTML += `
         <tr>
-          <td><strong style="color: #0f172a;">Immunology: ${TEST_NAMES[testKey] || testKey}</strong></td>
-          <td style="font-weight: 600; color: ${res.value.includes('Reactive') ? '#ef4444' : '#1e293b'};">${res.value}</td>
-          <td style="font-size: 0.75rem; color: #64748b;">${res.technician}</td>
-          <td style="font-size: 0.75rem; color: #64748b;">${res.date}</td>
+          <td><strong style="color: #0f172a;">Immunology: ${escapeHtml(TEST_NAMES[testKey] || testKey)}</strong></td>
+          <td style="font-weight: 600; color: ${res.value.includes('Reactive') ? '#ef4444' : '#1e293b'};">${escapeHtml(res.value)}</td>
+          <td style="font-size: 0.75rem; color: #64748b;">${escapeHtml(res.technician)}</td>
+          <td style="font-size: 0.75rem; color: #64748b;">${escapeHtml(res.date)}</td>
         </tr>
       `;
     });
@@ -1182,10 +1308,10 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="glass-card" style="margin-top: 30px; border-color: rgba(16, 185, 129, 0.2); background: rgba(16, 185, 129, 0.04);">
           <h4 style="color: var(--status-completed); font-weight: 700; margin-bottom: 8px;">Authorized Specimen Released</h4>
           <p style="font-size: 0.85rem; color: var(--text-secondary);">
-            This clinical report has been verified and released to the submitter by <strong>${s.pathologistReview.signedBy}</strong> on <strong>${s.pathologistReview.signedAt}</strong>.
+            This clinical report has been verified and released to the submitter by <strong>${escapeHtml(s.pathologistReview.signedBy)}</strong> on <strong>${escapeHtml(s.pathologistReview.signedAt)}</strong>.
           </p>
           <div style="font-size: 0.85rem; padding: 12px; background: rgba(255,255,255,0.03); border-radius: 8px; margin-top: 10px; font-style: italic; color: var(--text-primary);">
-            &ldquo;${s.pathologistReview.notes || 'No pathologist interpretive comments entered.'}&rdquo;
+            &ldquo;${escapeHtml(s.pathologistReview.notes) || 'No pathologist interpretive comments entered.'}&rdquo;
           </div>
           <div style="display: flex; justify-content: flex-end; margin-top: 15px;">
             <button class="btn btn-secondary" onclick="window.print()" style="font-size: 0.8rem; padding: 8px 16px;">Print Official Copy</button>
@@ -1197,7 +1323,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="glass-card" style="margin-top: 30px; border-color: rgba(239, 68, 68, 0.2); background: rgba(239, 68, 68, 0.04);">
           <h4 style="color: var(--status-rejected); font-weight: 700; margin-bottom: 8px;">Specimen Terminated at Intake</h4>
           <p style="font-size: 0.85rem; color: var(--text-secondary);">
-            Rejection Cause: ${s.rejectionReason}
+            Rejection Cause: ${escapeHtml(s.rejectionReason)}
           </p>
         </div>
       `;
@@ -1218,7 +1344,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="lab-report-preview">
         <div class="report-header">
           <div class="report-logo-area">
-            <h1>AuraLab Clinical diagnostics</h1>
+            <h1>Lab Clinical diagnostics</h1>
             <p>Virology / Immunology Division</p>
           </div>
           <div class="report-meta-area">
@@ -1231,17 +1357,17 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="report-section-grid">
           <div class="report-info-group">
             <h4>Patient Information</h4>
-            <p>Name: <strong>${s.patient.lastName}, ${s.patient.firstName}</strong></p>
-            <p>DOB: ${s.patient.dob} | Gender: ${s.patient.gender}</p>
-            <p>Race: ${s.patient.race} | Chart No: ${s.patient.chartNumber || 'N/A'}</p>
-            <p>Address: ${s.patient.address || 'N/A'}, ${s.patient.city || 'N/A'}</p>
+            <p>Name: <strong>${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</strong></p>
+            <p>DOB: ${escapeHtml(s.patient.dob)} | Gender: ${escapeHtml(s.patient.gender)}</p>
+            <p>Race: ${escapeHtml(s.patient.race)} | Chart No: ${escapeHtml(s.patient.chartNumber) || 'N/A'}</p>
+            <p>Address: ${escapeHtml(s.patient.address) || 'N/A'}, ${escapeHtml(s.patient.city) || 'N/A'}</p>
           </div>
           <div class="report-info-group">
             <h4>Specimen / Submitter Info</h4>
-            <p>Specimen Type: <strong>${s.specimen.type}</strong></p>
-            <p>Source Location: ${s.specimen.source}</p>
-            <p>Intake Temp: ${s.specimen.temperature}°C | Recd: ${s.specimen.dateReceived}</p>
-            <p>Facility: ${s.submitter.facilityName || 'N/A'} (Contact: ${s.submitter.contactPerson || 'N/A'})</p>
+            <p>Specimen Type: <strong>${escapeHtml(s.specimen.type)}</strong></p>
+            <p>Source Location: ${escapeHtml(s.specimen.source)}</p>
+            <p>Intake Temp: ${escapeHtml(s.specimen.temperature)}°C | Recd: ${escapeHtml(s.specimen.dateReceived)}</p>
+            <p>Facility: ${escapeHtml(s.submitter.facilityName) || 'N/A'} (Contact: ${escapeHtml(s.submitter.contactPerson) || 'N/A'})</p>
           </div>
         </div>
 
@@ -1264,12 +1390,12 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="report-signoff-area">
             <div>
               <strong style="font-size: 0.8rem; text-transform: uppercase; color: #64748b; display: block; margin-bottom: 6px;">Pathologist Comments & Interpretations</strong>
-              <p style="font-size: 0.85rem; line-height: 1.4; max-width: 450px;">${s.pathologistReview.notes || 'No interpretive comments requested.'}</p>
+              <p style="font-size: 0.85rem; line-height: 1.4; max-width: 450px;">${escapeHtml(s.pathologistReview.notes) || 'No interpretive comments requested.'}</p>
             </div>
             <div class="report-signature">
-              <p>${s.pathologistReview.signedBy}</p>
+              <p>${escapeHtml(s.pathologistReview.signedBy)}</p>
               <p>Authorizing Pathology signature</p>
-              <p style="font-size: 0.65rem; color:#94a3b8;">Timestamp: ${s.pathologistReview.signedAt}</p>
+              <p style="font-size: 0.65rem; color:#94a3b8;">Timestamp: ${escapeHtml(s.pathologistReview.signedAt)}</p>
             </div>
           </div>
         ` : ''}
@@ -1325,79 +1451,6 @@ document.addEventListener('DOMContentLoaded', () => {
       refreshViewData(currentView);
     }
   });
-
-  // RENDER DYNAMIC SVG CHARTS & METRICS
-  const renderCharts = () => {
-    const specimens = window.db.getSpecimens();
-    
-    const finalized = specimens.filter(s => s.status === 'Finalized').length;
-    const processing = specimens.filter(s => s.status === 'Processing').length;
-    const rejected = specimens.filter(s => s.status === 'Rejected').length;
-    const review = specimens.filter(s => s.status === 'In Review').length;
-    
-    const total = specimens.length;
-    document.getElementById('chart-total-text').textContent = total;
-    
-    document.getElementById('legend-finalized').textContent = finalized;
-    document.getElementById('legend-processing').textContent = processing;
-    document.getElementById('legend-review').textContent = review;
-    document.getElementById('legend-rejected').textContent = rejected;
-
-    // Dash array calculations
-    const slices = {
-      finalized: total ? (finalized / total) * 100 : 0,
-      processing: total ? (processing / total) * 100 : 0,
-      review: total ? (review / total) * 100 : 0,
-      rejected: total ? (rejected / total) * 100 : 0
-    };
-
-    const sliceFinalized = document.getElementById('donut-slice-finalized');
-    const sliceProcessing = document.getElementById('donut-slice-processing');
-    const sliceReview = document.getElementById('donut-slice-review');
-    const sliceRejected = document.getElementById('donut-slice-rejected');
-
-    let currentOffset = 0;
-
-    sliceFinalized.setAttribute('stroke-dasharray', `${slices.finalized} 100`);
-    sliceFinalized.setAttribute('stroke-dashoffset', `${currentOffset}`);
-    currentOffset -= slices.finalized;
-
-    sliceProcessing.setAttribute('stroke-dasharray', `${slices.processing} 100`);
-    sliceProcessing.setAttribute('stroke-dashoffset', `${currentOffset}`);
-    currentOffset -= slices.processing;
-
-    sliceReview.setAttribute('stroke-dasharray', `${slices.review} 100`);
-    sliceReview.setAttribute('stroke-dashoffset', `${currentOffset}`);
-    currentOffset -= slices.review;
-
-    sliceRejected.setAttribute('stroke-dasharray', `${slices.rejected} 100`);
-    sliceRejected.setAttribute('stroke-dashoffset', `${currentOffset}`);
-
-    // Bar Turnaround Trend (counts over last 5 days)
-    const dates = [];
-    for (let i = 4; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      dates.push(d.toISOString().slice(0, 10));
-    }
-
-    const counts = dates.map(dateStr => {
-      return specimens.filter(s => s.specimen.dateReceived && s.specimen.dateReceived.startsWith(dateStr)).length;
-    });
-
-    const maxVal = Math.max(...counts, 4);
-    
-    counts.forEach((count, idx) => {
-      // Show formatted date e.g. "07-06"
-      const dateLabel = dates[idx].slice(5);
-      document.getElementById(`trend-date-${idx}`).textContent = dateLabel;
-      document.getElementById(`trend-val-${idx}`).textContent = count;
-      
-      const heightPercent = (count / maxVal) * 100;
-      const barHeight = Math.max(5, (heightPercent / 100) * 90); // Scale inside 90px limit
-      document.getElementById(`trend-bar-${idx}`).style.height = `${barHeight}px`;
-    });
-  };
 
   // Trigger Operations Audit Log Modal display
   const showAuditLog = (id) => {
@@ -1523,31 +1576,31 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   // CSV Exporter Trigger
-  const exportRegistryToCSV = () => {
-    const specimens = window.db.getSpecimens();
-    const searchTerm = dbSearchInput.value.toLowerCase();
-    const filterStatus = dbFilterStatus.value;
+  // ---- Export panel: gather filtered rows, output CSV or print-to-PDF ----
+  const getExportRows = () => {
+    const statuses = Array.from(document.querySelectorAll('.export-status:checked')).map(c => c.value);
+    const allDates = document.getElementById('export-all-dates').checked;
+    const startVal = document.getElementById('export-date-start').value;
+    const endVal = document.getElementById('export-date-end').value;
 
-    const filtered = specimens.filter(s => {
-      const name = `${s.patient.firstName} ${s.patient.lastName}`.toLowerCase();
-      const matchSearch = name.includes(searchTerm) || s.id.toLowerCase().includes(searchTerm);
-      const matchStatus = filterStatus === 'All' || s.status === filterStatus;
-      return matchSearch && matchStatus;
+    return window.db.getSpecimens().filter(s => {
+      if (statuses.length && !statuses.includes(s.status)) return false;
+      if (!allDates) {
+        const d = (s.specimen.dateReceived || '').slice(0, 10);
+        if (startVal && d < startVal) return false;
+        if (endVal && d > endVal) return false;
+      }
+      return true;
     });
+  };
 
-    if (filtered.length === 0) {
-      showToast('No filtered registry data available to export.', 'error');
-      return;
-    }
-
+  const exportRegistryCSV = (rows) => {
     let csvContent = 'data:text/csv;charset=utf-8,';
     csvContent += 'Lab ID,Patient Name,DOB,Gender,Specimen Type,Source,Temperature (C),Received Date,Tests,Status,Pathologist Sign-off,Notes\n';
-
-    filtered.forEach(s => {
+    rows.forEach(s => {
       const testNamesList = s.tests.map(t => TEST_NAMES[t] || t).join('; ');
       const pathologist = s.pathologistReview ? s.pathologistReview.signedBy : '';
-      const notes = s.pathologistReview ? s.pathologistReview.notes.replace(/"/g, '""') : '';
-      
+      const notes = s.pathologistReview ? (s.pathologistReview.notes || '').replace(/"/g, '""') : '';
       const row = [
         s.id,
         `"${s.patient.lastName}, ${s.patient.firstName}"`,
@@ -1562,21 +1615,59 @@ document.addEventListener('DOMContentLoaded', () => {
         `"${pathologist}"`,
         `"${notes}"`
       ].join(',');
-
       csvContent += row + '\n';
     });
-
-    const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `auralab_registry_export_${new Date().toISOString().slice(0,10)}.csv`);
+    link.setAttribute('href', encodeURI(csvContent));
+    link.setAttribute('download', `lab_registry_export_${new Date().toISOString().slice(0,10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showToast('Laboratory Registry exported to CSV successfully.', 'success');
   };
 
-  document.getElementById('db-export-csv-btn').addEventListener('click', exportRegistryToCSV);
+  const exportRegistryPDF = (rows) => {
+    const win = window.open('', '_blank');
+    if (!win) { showToast('Pop-up blocked. Allow pop-ups to export PDF.', 'error'); return; }
+    const rowsHtml = rows.map(s => {
+      const tests = s.tests.map(t => TEST_NAMES[t] || t).join(', ');
+      return `<tr>
+        <td>${escapeHtml(s.id)}</td>
+        <td>${escapeHtml(s.patient.lastName)}, ${escapeHtml(s.patient.firstName)}</td>
+        <td>${escapeHtml(s.patient.dob)}</td>
+        <td>${escapeHtml(s.specimen.type)} (${escapeHtml(s.specimen.source)})</td>
+        <td>${escapeHtml(tests)}</td>
+        <td>${escapeHtml(s.specimen.dateReceived)}</td>
+        <td>${escapeHtml(s.status)}</td>
+      </tr>`;
+    }).join('');
+    win.document.write(`<!DOCTYPE html><html><head><title>Lab Registry Export</title>
+      <style>
+        body{font-family:'Inter',Arial,sans-serif;padding:32px;color:#0f172a;}
+        h1{font-size:20px;margin:0 0 4px;} p{color:#64748b;margin:0 0 20px;font-size:13px;}
+        table{width:100%;border-collapse:collapse;font-size:12px;}
+        th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:left;}
+        th{background:#f1f5f9;text-transform:uppercase;font-size:10px;letter-spacing:.5px;}
+      </style></head><body>
+      <h1>Lab &mdash; Laboratory Registry Export</h1>
+      <p>Generated ${escapeHtml(new Date().toLocaleString())} &middot; ${rows.length} record(s)</p>
+      <table><thead><tr>
+        <th>Lab ID</th><th>Patient</th><th>DOB</th><th>Specimen</th><th>Tests</th><th>Received</th><th>Status</th>
+      </tr></thead><tbody>${rowsHtml}</tbody></table>
+      </body></html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 300);
+  };
+
+  const runExport = () => {
+    const rows = getExportRows();
+    if (rows.length === 0) { showToast('No records match the selected export filters.', 'error'); return; }
+    const type = document.getElementById('export-filetype').value;
+    if (type === 'pdf') exportRegistryPDF(rows);
+    else exportRegistryCSV(rows);
+    showToast(`Exported ${rows.length} record(s) as ${type.toUpperCase()}.`, 'success');
+    closeFloat('export');
+  };
 
   // Simulator center controls event listeners
   document.getElementById('sim-add-specimen').addEventListener('click', () => {
@@ -1620,6 +1711,98 @@ document.addEventListener('DOMContentLoaded', () => {
     if (activeItem) {
       refreshViewData(activeItem.getAttribute('data-view'));
     }
+  });
+
+  // ============ FLOATING PANELS (simulation / export / profile) ============
+  const FLOATS = {
+    sim: { panel: 'sim-panel', overlay: 'sim-overlay' },
+    export: { panel: 'export-panel', overlay: 'export-overlay' },
+    profile: { panel: 'profile-panel', overlay: 'profile-overlay' }
+  };
+
+  const openFloat = (key) => {
+    const f = FLOATS[key];
+    document.getElementById(f.overlay).style.display = 'block';
+    document.getElementById(f.panel).style.display = 'block';
+  };
+
+  const closeFloat = (key) => {
+    const f = FLOATS[key];
+    document.getElementById(f.overlay).style.display = 'none';
+    document.getElementById(f.panel).style.display = 'none';
+    if (key === 'sim') setSimToggle(false); // reflect the closed state on the toggle
+  };
+
+  // Simulation Mode toggle (segmented Off / On) drives the sim panel
+  const simSeg = document.getElementById('sim-mode-seg');
+  const setSimToggle = (on) => {
+    simSeg.querySelectorAll('[data-sim-choice]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.simChoice === (on ? 'on' : 'off'));
+    });
+    syncSegHandles();
+  };
+  simSeg.querySelectorAll('[data-sim-choice]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const on = btn.dataset.simChoice === 'on';
+      setSimToggle(on);
+      if (on) openFloat('sim'); else closeFloat('sim');
+    });
+  });
+  document.getElementById('sim-overlay').addEventListener('click', () => closeFloat('sim'));
+  document.getElementById('sim-panel-close').addEventListener('click', () => closeFloat('sim'));
+
+  // Export panel wiring
+  document.getElementById('export-open-btn').addEventListener('click', () => openFloat('export'));
+  document.getElementById('export-overlay').addEventListener('click', () => closeFloat('export'));
+  document.getElementById('export-panel-close').addEventListener('click', () => closeFloat('export'));
+  document.getElementById('export-run-btn').addEventListener('click', runExport);
+  document.getElementById('export-all-dates').addEventListener('change', (e) => {
+    document.getElementById('export-date-range').style.display = e.target.checked ? 'none' : 'flex';
+  });
+
+  // Profile panel (editable, persisted locally — no server)
+  const PROFILE_KEY = 'lab_workflow_profile';
+  const loadProfile = () => {
+    try { return JSON.parse(localStorage.getItem(PROFILE_KEY)) || {}; } catch (e) { return {}; }
+  };
+  const profileInitials = (name) => {
+    const parts = (name || 'Lab Administrator').trim().split(/\s+/).slice(0, 2);
+    return parts.map(w => (w[0] || '').toUpperCase()).join('') || 'LA';
+  };
+  const renderProfile = () => {
+    const p = loadProfile();
+    const name = p.name || 'Lab Administrator';
+    const role = p.role || 'Central Coordinator';
+    document.getElementById('profile-name-display').textContent = name;
+    document.getElementById('profile-role-display').textContent = role;
+    document.getElementById('profile-avatar').textContent = profileInitials(name);
+  };
+  const openProfile = () => {
+    const p = loadProfile();
+    document.getElementById('profile-name-input').value = p.name || 'Lab Administrator';
+    document.getElementById('profile-role-input').value = p.role || 'Central Coordinator';
+    document.getElementById('profile-email-input').value = p.email || '';
+    openFloat('profile');
+  };
+  document.getElementById('sidebar-user-btn').addEventListener('click', openProfile);
+  document.getElementById('profile-overlay').addEventListener('click', () => closeFloat('profile'));
+  document.getElementById('profile-panel-close').addEventListener('click', () => closeFloat('profile'));
+  document.getElementById('profile-save-btn').addEventListener('click', () => {
+    const profile = {
+      name: document.getElementById('profile-name-input').value.trim() || 'Lab Administrator',
+      role: document.getElementById('profile-role-input').value.trim() || 'Central Coordinator',
+      email: document.getElementById('profile-email-input').value.trim()
+    };
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+    renderProfile();
+    closeFloat('profile');
+    showToast('Profile saved.', 'success');
+  });
+  renderProfile();
+
+  // Logout (disabled in prototype — no server connection)
+  document.getElementById('logout-btn').addEventListener('click', () => {
+    showToast('Logout is disabled in this prototype (no server connection).', 'error');
   });
 
   // Default app startup routing: Dashboard load
